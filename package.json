@@ -1,0 +1,14 @@
+{
+  "name": "enabler-booking-agent",
+  "version": "1.0.0",
+  "description": "enabler.fun 宿泊予約をローカルLLM(Ollama)で会話操作するMCPサーバー＋エージェント",
+  "type": "commonjs",
+  "bin": { "enabler-booking-mcp": "./mcp-server.js", "enabler-booking-agent": "./agent.js" },
+  "scripts": {
+    "test": "node --test test/*.test.cjs",
+    "mcp": "node mcp-server.js",
+    "agent": "node agent.js"
+  },
+  "license": "UNLICENSED",
+  "private": true
+}
