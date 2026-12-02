@@ -53,3 +53,12 @@ enabler.fun の空室カレンダーが `/api/availability/<slug>` で公開し�
 - 統合（読み取りのみ・本番）: `list_properties` / `check_availability` / `estimate_price` が本番enabler.funで成功。
 - エージェント: ローカルLLMが「熱海の12/20-22の空きと料金は？」をツール経由で答えられる（読み取り）。
 - 不可逆系（create/modify/cancel）はモックで検証し、本番の実課金・実返金はテストで実行しない。
+
+## 実装状況（2026-12-02）
+- [x] soluna-web: `get`/`modify` 追加・テスト8件（PR #584 マージ・mainデプロイ成功）
+- [x] enabler.fun: nginx 中継追加（PR #17 マージ・Flyデプロイ成功）
+- [x] 本番検証: `/api/stay/guest/get`（400/404）、`/modify`（400）が enabler.fun 経由で正常応答
+- [x] MCPサーバー: 7ツール・テスト15件・stdioハンドシェイク確認
+- [x] エージェント: Ollamaループ・テスト6件・本番読み取り統合成功（既定 qwen3.8:27b）
+- [x] Sente MCP登録: `sente.json` の `mcp.enabler-booking`（反映はSente再起動後）
+- 実課金・実返金・実予約作成は本番テストで未実行（設計どおり）
