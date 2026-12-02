@@ -43,7 +43,7 @@ test('every exported ollama tool maps to a real handler', () => {
   for (const n of names) {
     assert.ok(a.runTool && typeof a.runTool === 'function');
   }
-  assert.deepEqual(names.sort(), ['cancel_booking', 'check_availability', 'create_booking', 'estimate_price', 'get_booking', 'list_properties', 'modify_booking']);
+  assert.deepEqual(names.sort(), ['cancel_booking', 'cancel_policy', 'check_availability', 'create_booking', 'estimate_price', 'find_available', 'get_booking', 'list_properties', 'modify_booking', 'next_available']);
 });
 
 test('guardConfirmation corrects a false booking claim when nothing executed', () => {

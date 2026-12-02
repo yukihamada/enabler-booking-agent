@@ -204,6 +204,105 @@ async function cancelBooking({ booking_id, guest_token, confirm }) {
   return api('/api/stay/guest/cancel', { method: 'POST', body: { booking_id, guest_token } });
 }
 
+// 指定物件の blocked 日付集合を取得（範囲フィルタなしの生データ）。
+async function blockedSet(slug) {
+  const data = await api(`/api/availability/${slug}`);
+  return new Set(Array.isArray(data.blocked) ? data.blocked : []);
+}
+
+// [check_in, check_out) の各泊がすべて空いているか。check_out 当日は泊まらないので対象外。
+function rangeIsFree(blocked, check_in, check_out) {
+  const nights = nightsBetween(check_in, check_out);
+  const blockedNights = [];
+  for (let i = 0; i < nights; i++) {
+    const d = addDays(check_in, i);
+    if (blocked.has(d)) blockedNights.push(d);
+  }
+  return { free: blockedNights.length === 0, blocked_nights: blockedNights };
+}
+
+function addDays(dateStr, n) {
+  const d = new Date(dateStr + 'T00:00:00Z');
+  d.setUTCDate(d.getUTCDate() + n);
+  return d.toISOString().slice(0, 10);
+}
+
+// 複数物件を横断して、指定日程に空きがある物件を探す。
+async function findAvailable({ check_in, check_out, guests }) {
+  if (!isDate(check_in) || !isDate(check_out)) throw new Error('日付は YYYY-MM-DD 形式で指定してください。');
+  const nights = nightsBetween(check_in, check_out);
+  if (nights <= 0) throw new Error('チェックアウトはチェックインより後にしてください。');
+  const g = Number(guests) || 0;
+  const results = [];
+  for (const p of Object.values(PROPERTIES)) {
+    const entry = { slug: p.slug, name: p.name, nightly_yen: p.nightly_yen, max_guests: p.max_guests };
+    if (g > p.max_guests) { results.push({ ...entry, available: false, reason: `定員${p.max_guests}名を超えています` }); continue; }
+    if (nights < p.min_nights) { results.push({ ...entry, available: false, reason: `最低${p.min_nights}泊から` }); continue; }
+    try {
+      const blocked = await blockedSet(p.slug);
+      const r = rangeIsFree(blocked, check_in, check_out);
+      if (r.free) {
+        results.push({ ...entry, available: true, total_yen: p.nightly_yen * nights + p.cleaning_fee_yen, nights });
+      } else {
+        results.push({ ...entry, available: false, reason: '予約済みの日があります', blocked_nights: r.blocked_nights });
+      }
+    } catch (e) {
+      results.push({ ...entry, available: false, reason: `空室取得エラー: ${e.message}` });
+    }
+  }
+  const available = results.filter(r => r.available).sort((a, b) => a.total_yen - b.total_yen);
+  return { check_in, check_out, nights, guests: g || null, available, all: results };
+}
+
+// 各物件の「次に予約できる最短日」を返す（今日から最大90日先まで、1泊で探す）。
+async function nextAvailable({ slug, nights: wantNights }) {
+  const want = Math.max(1, Number(wantNights) || 1);
+  const targets = slug ? [resolveProperty(slug)].filter(Boolean) : Object.values(PROPERTIES);
+  if (slug && !targets.length) throw new Error(`物件が見つかりません: ${slug}`);
+  const today = todayStr();
+  const out = [];
+  for (const p of targets) {
+    try {
+      const blocked = await blockedSet(p.slug);
+      let found = null;
+      for (let i = 1; i <= 90; i++) {
+        const start = addDays(today, i);
+        const end = addDays(start, want);
+        if (rangeIsFree(blocked, start, end).free) { found = { check_in: start, check_out: end }; break; }
+      }
+      out.push({ slug: p.slug, name: p.name, nights: want, next: found, total_yen: found ? p.nightly_yen * want + p.cleaning_fee_yen : null });
+    } catch (e) {
+      out.push({ slug: p.slug, name: p.name, next: null, error: e.message });
+    }
+  }
+  return { from: today, nights: want, results: out };
+}
+
+// キャンセルポリシーの案内。check_in を渡すと、その予約の返金見込みも計算する。
+async function cancelPolicy({ slug, check_in, check_out }) {
+  const policy = {
+    summary: 'チェックイン7日前まで無料キャンセル（全額返金）。以降は1泊分のキャンセル料を差し引いて返金。',
+    free_cancel_until_days_before: 7,
+    late_fee: '1泊分の宿泊料',
+    refund_method: 'Stripe（カード明細に数日〜2週間で反映）',
+  };
+  if (isDate(check_in)) {
+    const daysUntil = Math.ceil((new Date(check_in + 'T00:00:00+09:00') - Date.now()) / 86400000);
+    const p = slug ? resolveProperty(slug) : null;
+    const nightly = p ? p.nightly_yen : null;
+    const nights = isDate(check_out) ? nightsBetween(check_in, check_out) : null;
+    const paidTotal = p && nights ? nightly * nights + p.cleaning_fee_yen : null;
+    const cancelFee = daysUntil < 7 ? nightly : 0;
+    policy.for_date = {
+      check_in, days_until: daysUntil,
+      free_cancel: daysUntil >= 7,
+      cancel_fee_yen: cancelFee,
+      refund_yen: paidTotal != null ? Math.max(0, paidTotal - cancelFee) : null,
+    };
+  }
+  return policy;
+}
+
 // ── MCP ツール定義 ───────────────────────────────────────────────────────────
 
 const TOOLS = [
@@ -305,6 +404,47 @@ const TOOLS = [
     },
     handler: cancelBooking,
   },
+  {
+    name: 'find_available',
+    description: '指定日程・人数で、全物件を横断して空いている物件を探す。予約はしない。安い順に返す。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        check_in: { type: 'string', description: 'YYYY-MM-DD' },
+        check_out: { type: 'string', description: 'YYYY-MM-DD' },
+        guests: { type: 'integer', description: '人数（任意）' },
+      },
+      required: ['check_in', 'check_out'],
+    },
+    handler: findAvailable,
+  },
+  {
+    name: 'next_available',
+    description: '各物件（または指定物件）の次に予約できる最短日を返す。nights で泊数を指定（既定1）。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        slug: { type: 'string', description: '物件slug（省略時は全物件）' },
+        nights: { type: 'integer', description: '泊数（既定1）' },
+      },
+      additionalProperties: false,
+    },
+    handler: nextAvailable,
+  },
+  {
+    name: 'cancel_policy',
+    description: 'キャンセルポリシーを返す。slug と check_in（必要なら check_out）を渡すと、その日程の返金見込みも計算する。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        slug: { type: 'string' },
+        check_in: { type: 'string', description: 'YYYY-MM-DD（任意）' },
+        check_out: { type: 'string', description: 'YYYY-MM-DD（任意）' },
+      },
+      additionalProperties: false,
+    },
+    handler: cancelPolicy,
+  },
 ];
 
 // ── MCP stdio プロトコル ──────────────────────────────────────────────────────
@@ -379,4 +519,4 @@ function startStdio() {
 if (require.main === module) startStdio();
 
 // テスト用にエクスポート（標準実行時は stdio ループが動く）
-module.exports = { PROPERTIES, UNAVAILABLE, TOOLS, listProperties, checkAvailability, estimatePrice, createBooking, getBooking, modifyBooking, cancelBooking, resolveProperty, isDate, nightsBetween };
+module.exports = { PROPERTIES, UNAVAILABLE, TOOLS, listProperties, checkAvailability, estimatePrice, createBooking, getBooking, modifyBooking, cancelBooking, findAvailable, nextAvailable, cancelPolicy, resolveProperty, isDate, nightsBetween };

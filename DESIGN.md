@@ -25,6 +25,9 @@ enabler.fun の空室カレンダーが `/api/availability/<slug>` で公開し�
 | `get_booking` | 予約ID＋ゲストトークンで予約内容を取得 | **新規** `/api/stay/guest/get` | 読取 |
 | `modify_booking` | 日程・人数の変更（空室再確認→差分をStripeで追加決済/返金） | **新規** `/api/stay/guest/modify` | **不可逆（決済差額）** |
 | `cancel_booking` | 予約キャンセル（7日前まで全額返金、以降1泊分差引） | 既存 `/api/stay/guest/cancel` | **不可逆（返金）** |
+| `find_available` | 指定日程・人数で全物件を横断し、空いている物件を安い順に返す | 新規（`/api/availability/:slug` を集約） | 読取 |
+| `next_available` | 各物件（または指定物件）の次に予約できる最短日を返す | 新規（同上） | 読取 |
+| `cancel_policy` | キャンセルポリシーを返す。日程を渡すと返金見込みも計算 | 新規（ローカル計算） | 読取 |
 
 ## 承認の境界（SENTE.md準拠）
 - 読取（一覧・空室・見積・予約取得）は即実行。
@@ -37,7 +40,7 @@ enabler.fun の空室カレンダーが `/api/availability/<slug>` で公開し�
 ## 技術構成
 1. **soluna-web（バックエンド）**: ゲスト予約の `get` と `modify` を追加（guest_token認証・原子的更新）。
 2. **enabler.fun（nginx）**: `/api/stay/guest/get`・`/api/stay/guest/modify` を soluna-web へ中継追加。
-3. **ローカルMCPサーバー**（Node, stdio）: 上記APIを7ツールとして公開。Ollamaのtool callingから呼ぶ。
+3. **ローカルMCPサーバー**（Node, stdio）: 上記APIを10ツールとして公開。Ollamaのtool callingから呼ぶ。
 4. **ローカルLLMエージェント**（Node）: Ollama `/api/chat` の tools でMCPツールを実行するループ。
    既定モデル `qwen3.8:27b`（tools対応・日付計算が正確）。軽量な `qwen3.5:0.8b` は日付計算を誤り
    「予約済み」と捏造するため非推奨。エージェント側に安全ガードを持ち、confirm:true の不可逆ツールが
@@ -58,7 +61,8 @@ enabler.fun の空室カレンダーが `/api/availability/<slug>` で公開し�
 - [x] soluna-web: `get`/`modify` 追加・テスト8件（PR #584 マージ・mainデプロイ成功）
 - [x] enabler.fun: nginx 中継追加（PR #17 マージ・Flyデプロイ成功）
 - [x] 本番検証: `/api/stay/guest/get`（400/404）、`/modify`（400）が enabler.fun 経由で正常応答
-- [x] MCPサーバー: 7ツール・テスト15件・stdioハンドシェイク確認
+- [x] MCPサーバー: 10ツール・テスト20件・stdioハンドシェイク確認
 - [x] エージェント: Ollamaループ・テスト6件・本番読み取り統合成功（既定 qwen3.8:27b）
+- [x] 横断検索系（find_available / next_available / cancel_policy）追加・本番読み取りで動作確認
 - [x] Sente MCP登録: `sente.json` の `mcp.enabler-booking`（反映はSente再起動後）
 - 実課金・実返金・実予約作成は本番テストで未実行（設計どおり）

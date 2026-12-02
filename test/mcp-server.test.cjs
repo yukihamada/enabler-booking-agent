@@ -143,3 +143,54 @@ test('every tool has a valid inputSchema and handler', () => {
     assert.equal(typeof t.handler, 'function');
   }
 });
+
+test('findAvailable returns free properties sorted by total, flags booked ones', async () => {
+  reset();
+  routes['/api/availability/atami'] = () => json(200, { blocked: ['2027-02-02'] });
+  routes['/api/availability/lodge'] = () => json(200, { blocked: [] });
+  routes['/api/availability/nesting'] = () => json(200, { blocked: [] });
+  const out = await m.findAvailable({ check_in: '2027-02-01', check_out: '2027-02-03', guests: 2 });
+  assert.equal(out.nights, 2);
+  const availSlugs = out.available.map(a => a.slug).sort();
+  assert.deepEqual(availSlugs, ['lodge', 'nesting']);
+  const atami = out.all.find(a => a.slug === 'atami');
+  assert.equal(atami.available, false);
+  assert.deepEqual(atami.blocked_nights, ['2027-02-02']);
+  assert.ok(out.available[0].total_yen <= out.available[1].total_yen);
+});
+
+test('findAvailable excludes properties over capacity', async () => {
+  reset();
+  routes['/api/availability/atami'] = () => json(200, { blocked: [] });
+  routes['/api/availability/lodge'] = () => json(200, { blocked: [] });
+  routes['/api/availability/nesting'] = () => json(200, { blocked: [] });
+  const out = await m.findAvailable({ check_in: '2027-02-01', check_out: '2027-02-02', guests: 5 });
+  const nesting = out.all.find(a => a.slug === 'nesting');
+  assert.equal(nesting.available, false);
+  assert.match(nesting.reason, /定員/);
+});
+
+test('nextAvailable finds the earliest free date for a property', async () => {
+  reset();
+  routes['/api/availability/atami'] = () => json(200, { blocked: [] });
+  const out = await m.nextAvailable({ slug: 'atami', nights: 2 });
+  assert.equal(out.results.length, 1);
+  assert.ok(out.results[0].next);
+  assert.equal(out.results[0].nights, 2);
+});
+
+test('cancelPolicy returns base policy without dates', async () => {
+  reset();
+  const out = await m.cancelPolicy({});
+  assert.equal(out.free_cancel_until_days_before, 7);
+  assert.match(out.summary, /7日前/);
+  assert.equal(out.for_date, undefined);
+});
+
+test('cancelPolicy computes refund for a far-future date (free cancel)', async () => {
+  reset();
+  const out = await m.cancelPolicy({ slug: 'atami', check_in: '2030-01-01', check_out: '2030-01-03' });
+  assert.equal(out.for_date.free_cancel, true);
+  assert.equal(out.for_date.cancel_fee_yen, 0);
+  assert.equal(out.for_date.refund_yen, 110000);
+});

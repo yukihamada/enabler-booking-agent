@@ -24,6 +24,9 @@ const MODEL = process.env.OLLAMA_MODEL || 'qwen3.8:27b';
 const SYSTEM = `あなたは enabler.fun の宿泊予約アシスタントです。日本語で簡潔に答えます。
 予約できる物件は list_properties で確認できます（atami / lodge / nesting）。
 空室は check_availability、料金は estimate_price で確認します。
+- 「この日程でどこか空いてる？」「空いてる物件を探して」→ find_available（全物件横断・安い順）。
+- 「いつ空いてる？」「最短でいつ泊まれる？」→ next_available。
+- 「キャンセル料は？」「返金はいくら？」→ cancel_policy。
 
 重要な安全規則:
 - create_booking / modify_booking / cancel_booking はお金が動く不可逆操作です。
