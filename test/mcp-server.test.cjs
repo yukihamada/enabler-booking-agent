@@ -101,6 +101,20 @@ test('getBooking passes id and token', async () => {
   assert.match(calls[0].url, /token=t/);
 });
 
+test('getCheckinGuide requires id and token, then calls guide endpoint', async () => {
+  reset();
+  await assert.rejects(() => m.getCheckinGuide({}), /予約ID/);
+  routes['/api/stay/guest/guide'] = () => json(200, {
+    ok: true, property_name: 'WHITE HOUSE 熱海', checkin_start: '16:00',
+    wifi_ssid: 'WhiteHouseAtami', door_code_available: false,
+  });
+  const out = await m.getCheckinGuide({ booking_id: 8, guest_token: 't' });
+  assert.equal(out.property_name, 'WHITE HOUSE 熱海');
+  assert.equal(out.door_code_available, false);
+  assert.match(calls[0].url, /booking_id=8/);
+  assert.match(calls[0].url, /token=t/);
+});
+
 test('modifyBooking without confirm previews the delta, no POST', async () => {
   reset();
   routes['/api/stay/guest/get'] = () => json(200, { booking });

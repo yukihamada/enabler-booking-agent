@@ -27,6 +27,7 @@ const SYSTEM = `あなたは enabler.fun の宿泊予約アシスタントです
 - 「この日程でどこか空いてる？」「空いてる物件を探して」→ find_available（全物件横断・安い順）。
 - 「いつ空いてる？」「最短でいつ泊まれる？」→ next_available。
 - 「キャンセル料は？」「返金はいくら？」→ cancel_policy。
+- 「チェックインは何時？」「住所は？」「Wi-Fiは？」（予約済みゲスト）→ get_checkin_guide（予約ID＋トークンが必要）。
 
 重要な安全規則:
 - create_booking / modify_booking / cancel_booking はお金が動く不可逆操作です。

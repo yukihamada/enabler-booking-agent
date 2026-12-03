@@ -167,6 +167,13 @@ async function getBooking({ booking_id, guest_token }) {
   return data.booking;
 }
 
+// 予約済みゲスト向けのチェックイン案内（住所・地図・チェックイン時刻・Wi-Fi SSID・注意）。
+// ドアコード・Wi-Fiパスワードはサーバー側で返さない設計。
+async function getCheckinGuide({ booking_id, guest_token }) {
+  if (!booking_id || !guest_token) throw new Error('予約IDとゲストトークンが必要です。');
+  return api('/api/stay/guest/guide', { query: { booking_id, token: guest_token } });
+}
+
 async function modifyBooking({ booking_id, guest_token, check_in, check_out, guests, confirm }) {
   if (!booking_id || !guest_token) throw new Error('予約IDとゲストトークンが必要です。');
   const current = await getBooking({ booking_id, guest_token });
@@ -374,6 +381,19 @@ const TOOLS = [
     handler: getBooking,
   },
   {
+    name: 'get_checkin_guide',
+    description: '予約済みゲスト向けのチェックイン案内（住所・地図・チェックイン/アウト時刻・Wi-Fi SSID・注意事項）を返す。ドアコード・Wi-Fiパスワードは返さない。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        booking_id: { type: 'integer' },
+        guest_token: { type: 'string' },
+      },
+      required: ['booking_id', 'guest_token'],
+    },
+    handler: getCheckinGuide,
+  },
+  {
     name: 'modify_booking',
     description: '確定済み予約の日程・人数を変更する。差額を決済/返金するため confirm:true が必須。confirm無しでは差額プレビューだけ返す。',
     inputSchema: {
@@ -519,4 +539,4 @@ function startStdio() {
 if (require.main === module) startStdio();
 
 // テスト用にエクスポート（標準実行時は stdio ループが動く）
-module.exports = { PROPERTIES, UNAVAILABLE, TOOLS, listProperties, checkAvailability, estimatePrice, createBooking, getBooking, modifyBooking, cancelBooking, findAvailable, nextAvailable, cancelPolicy, resolveProperty, isDate, nightsBetween };
+module.exports = { PROPERTIES, UNAVAILABLE, TOOLS, listProperties, checkAvailability, estimatePrice, createBooking, getBooking, getCheckinGuide, modifyBooking, cancelBooking, findAvailable, nextAvailable, cancelPolicy, resolveProperty, isDate, nightsBetween };
