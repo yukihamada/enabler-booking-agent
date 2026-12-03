@@ -66,5 +66,5 @@ enabler.fun の空室カレンダーが `/api/availability/<slug>` で公開し�
 - [x] エージェント: Ollamaループ・テスト6件・本番読み取り統合成功（既定 qwen3.8:27b）
 - [x] 横断検索系（find_available / next_available / cancel_policy）追加・本番読み取りで動作確認
 - [x] Sente MCP登録: `sente.json` の `mcp.enabler-booking`（反映はSente再起動後）
-- [ ] チェックイン案内: soluna-web `/api/stay/guest/guide`＋nginx中継＋MCP `get_checkin_guide`（実装・単体テスト完了、本番デプロイ待ち）
+- [x] チェックイン案内: soluna-web `/api/stay/guest/guide`（PR #601）＋nginx中継（PR #18）＋MCP `get_checkin_guide`。本番デプロイ・検証済み（400/404・homepage 200）
 - 実課金・実返金・実予約作成は本番テストで未実行（設計どおり）
