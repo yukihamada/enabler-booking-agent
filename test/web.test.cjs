@@ -1,0 +1,59 @@
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+
+// 環境変数を先に設定（web-server は require 時に検証する）
+process.env.APP_USER = 'tester';
+process.env.APP_PASS = 'secret';
+process.env.TEAI_API_KEY = 'test-key';
+process.env.TEAI_BASE_URL = 'https://api.example/v1';
+
+// LLM をモック
+let script = [];
+global.fetch = async (url, opts) => {
+  const body = JSON.parse(opts.body);
+  // OpenAI 形式のリクエストであること
+  assert.equal(url, 'https://api.example/v1/chat/completions');
+  assert.equal(body.model, 'teai/auto');
+  assert.ok(Array.isArray(body.tools));
+  const next = script.shift();
+  return { ok: true, status: 200, text: async () => '', json: async () => next };
+};
+
+const w = require('../web-server.js');
+
+function openaiMsg(content, toolCalls) {
+  return { choices: [{ message: { role: 'assistant', content: content || '', tool_calls: toolCalls } }] };
+}
+
+test('web turn runs a tool call then returns final answer', async () => {
+  script = [
+    openaiMsg('', [{ id: 'c1', function: { name: 'estimate_price', arguments: JSON.stringify({ slug: 'atami', check_in: '2027-02-01', check_out: '2027-02-03' }) } }]),
+    openaiMsg('合計は¥110,000です。'),
+  ];
+  const messages = [{ role: 'system', content: 'x' }];
+  const out = await w.turn(messages, '見積もって');
+  assert.match(out, /110,000|110000/);
+  const toolMsg = messages.find((x) => x.role === 'tool');
+  assert.ok(toolMsg);
+  assert.equal(toolMsg.tool_call_id, 'c1');
+});
+
+test('web turn adds date-confirm note for unresolved relative date', async () => {
+  script = [openaiMsg('空室があります。')];
+  const messages = [{ role: 'system', content: 'x' }];
+  const out = await w.turn(messages, '来週の金曜から2泊');
+  assert.match(out, /相対的な日程/);
+});
+
+test('checkAuth accepts correct basic credentials', () => {
+  const good = 'Basic ' + Buffer.from('tester:secret').toString('base64');
+  const bad = 'Basic ' + Buffer.from('tester:wrong').toString('base64');
+  assert.equal(w.checkAuth({ headers: { authorization: good } }), true);
+  assert.equal(w.checkAuth({ headers: { authorization: bad } }), false);
+  assert.equal(w.checkAuth({ headers: {} }), false);
+});
+
+test('SYSTEM prompt is built and mentions today', () => {
+  assert.match(w.SYSTEM, /予約アシスタント/);
+  assert.match(w.SYSTEM, /\d{4}-\d{2}-\d{2}/);
+});

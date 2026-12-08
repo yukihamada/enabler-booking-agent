@@ -11,6 +11,7 @@ global.fetch = async (url, opts) => {
 };
 
 const a = require('../agent.js');
+const g = require('../guard.js');
 
 test('turn runs a tool call then returns the final answer', async () => {
   script = [
@@ -47,40 +48,40 @@ test('every exported ollama tool maps to a real handler', () => {
 });
 
 test('guardConfirmation corrects a false booking claim when nothing executed', () => {
-  const out = a.guardConfirmation('予約は確認済みです。', false);
+  const out = g.guardConfirmation('予約は確認済みです。', false);
   assert.match(out, /確定していません/);
 });
 
 test('guardConfirmation leaves text alone when a confirm-gated tool succeeded', () => {
-  const out = a.guardConfirmation('予約が完了しました。', true);
+  const out = g.guardConfirmation('予約が完了しました。', true);
   assert.doesNotMatch(out, /確定していません/);
 });
 
 test('detectChinese finds simplified-Chinese characters', () => {
-  assert.ok(a.detectChinese('好消息：这个房间可以').length > 0);
-  assert.equal(a.detectChinese('WHITE HOUSE 熱海は空室あり').length, 0);
+  assert.ok(g.detectChinese('好消息：这个房间可以').length > 0);
+  assert.equal(g.detectChinese('WHITE HOUSE 熱海は空室あり').length, 0);
 });
 
 test('guardOutput replaces common Chinese phrases and flags leftovers', () => {
-  const out = a.guardOutput('好消息：熱海は空室ありです。', '熱海の空室', false);
+  const out = g.guardOutput('好消息：熱海は空室ありです。', '熱海の空室', false);
   assert.doesNotMatch(out, /好消息/);
   assert.match(out, /お知らせ/);
 });
 
 test('detectEnglish flags leaked English words but not brand names', () => {
-  assert.ok(a.detectEnglish('you can search rooms').length > 0);
-  assert.equal(a.detectEnglish('WHITE HOUSE 熱海 / THE LODGE 弟子屈').length, 0);
+  assert.ok(g.detectEnglish('you can search rooms').length > 0);
+  assert.equal(g.detectEnglish('WHITE HOUSE 熱海 / THE LODGE 弟子屈').length, 0);
 });
 
 test('needsDateConfirm true when relative date answered without absolute date', () => {
-  assert.equal(a.needsDateConfirm('来週の金曜から2泊', '空室があります。'), true);
+  assert.equal(g.needsDateConfirm('来週の金曜から2泊', '空室があります。'), true);
 });
 
 test('needsDateConfirm false when relative date resolved to absolute date with confirmation', () => {
-  assert.equal(a.needsDateConfirm('来週の金曜から2泊', '2026-12-18から2泊で、この日程でよろしいですか？'), false);
+  assert.equal(g.needsDateConfirm('来週の金曜から2泊', '2026-12-18から2泊で、この日程でよろしいですか？'), false);
 });
 
 test('guardOutput appends a date-confirm note for unresolved relative dates', () => {
-  const out = a.guardOutput('空室があります。', '来週の金曜から2泊', false);
+  const out = g.guardOutput('空室があります。', '来週の金曜から2泊', false);
   assert.match(out, /相対的な日程/);
 });

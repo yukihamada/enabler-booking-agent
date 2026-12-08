@@ -1,14 +1,31 @@
 {
   "name": "enabler-booking-agent",
   "version": "1.0.0",
-  "description": "enabler.fun 宿泊予約をローカルLLM(Ollama)で会話操作するMCPサーバー＋エージェント",
+  "description": "会話で宿泊予約を完結するAIエージェント。空室確認・見積・予約・変更・キャンセルを、ローカルLLMまたはクラウドLLMのtool callingで操作する。MCPサーバー・Webアプリ・管理アシスタント付き。",
   "type": "commonjs",
-  "bin": { "enabler-booking-mcp": "./mcp-server.js", "enabler-booking-agent": "./agent.js" },
+  "license": "MIT",
+  "author": "Yuki Hamada",
+  "homepage": "https://github.com/yukihamada/enabler-booking-agent",
+  "repository": { "type": "git", "url": "git+https://github.com/yukihamada/enabler-booking-agent.git" },
+  "keywords": ["booking", "mcp", "llm", "ollama", "agent", "hospitality", "reservation", "tool-calling"],
+  "engines": { "node": ">=18" },
+  "bin": {
+    "enabler-booking-mcp": "./mcp-server.js",
+    "enabler-booking-agent": "./agent.js"
+  },
   "scripts": {
     "test": "node --test test/*.test.cjs",
     "mcp": "node mcp-server.js",
-    "agent": "node agent.js"
+    "agent": "node agent.js",
+    "web": "node web-server.js",
+    "admin": "node admin-web-server.js",
+    "demo": "node demo-server.js",
+    "demo-agent": "node demo-agent.js"
   },
-  "license": "UNLICENSED",
-  "private": true
+  "files": [
+    "mcp-server.js", "agent.js", "guard.js", "web-server.js", "admin-tools.js", "admin-web-server.js",
+    "demo-server.js", "demo-agent.js", "env.js",
+    "README.md", "LICENSE"
+  ],
+  "private": false
 }

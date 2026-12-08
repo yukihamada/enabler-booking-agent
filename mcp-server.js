@@ -14,8 +14,10 @@
  */
 'use strict';
 
-const BASE_URL = process.env.BOOKING_BASE_URL || 'https://enabler.fun';
-const TIMEOUT_MS = Number(process.env.BOOKING_TIMEOUT_MS) || 20000;
+const DEFAULT_BASE_URL = 'https://enabler.fun';
+const DEFAULT_TIMEOUT_MS = 20000;
+function baseUrl() { return process.env.BOOKING_BASE_URL || DEFAULT_BASE_URL; }
+function timeoutMs() { return Number(process.env.BOOKING_TIMEOUT_MS) || DEFAULT_TIMEOUT_MS; }
 
 // enabler.fun が公開中でオンライン予約可能な物件。
 // 料金・定員は soluna-web の SOLUNA_PROPERTIES と一致させる（見積はローカル計算）。
@@ -44,13 +46,13 @@ function httpError(status, body) {
 }
 
 async function api(path, { method = 'GET', query, body } = {}) {
-  let url = `${BASE_URL}${path}`;
+  let url = `${baseUrl()}${path}`;
   if (query) {
     const qs = new URLSearchParams(query).toString();
     if (qs) url += `?${qs}`;
   }
   const ctrl = new AbortController();
-  const t = setTimeout(() => ctrl.abort(), TIMEOUT_MS);
+  const t = setTimeout(() => ctrl.abort(), timeoutMs());
   try {
     const r = await fetch(url, {
       method,
