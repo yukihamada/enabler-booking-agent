@@ -11,7 +11,7 @@
  * 使い方:
  *   node agent.js                 # 対話モード
  *   node agent.js "熱海の2/1-2/3を2名で見積もって"   # 単発
- * 環境変数: OLLAMA_HOST(既定 http://127.0.0.1:11434), OLLAMA_MODEL(既定 qwen3.5:0.8b)
+ * 環境変数: OLLAMA_HOST(既定 http://127.0.0.1:11434), OLLAMA_MODEL(既定 qwen4:35b-a3b-q4_K_M)
  */
 'use strict';
 
@@ -19,7 +19,7 @@ const readline = require('node:readline');
 const m = require('./mcp-server.js');
 
 const OLLAMA_HOST = process.env.OLLAMA_HOST || 'http://127.0.0.1:11434';
-const MODEL = process.env.OLLAMA_MODEL || 'qwen3.8:27b';
+const MODEL = process.env.OLLAMA_MODEL || 'qwen4:35b-a3b-q4_K_M';
 
 const SYSTEM = `あなたは enabler.fun の宿泊予約アシスタントです。日本語で簡潔に答えます。
 予約できる物件は list_properties で確認できます（atami / lodge / nesting）。
@@ -35,7 +35,20 @@ const SYSTEM = `あなたは enabler.fun の宿泊予約アシスタントです
 - 本人が「はい」「お願いします」など明確に同意した後にだけ、confirm:true を付けて再実行します。
 - 同意が無いのに confirm:true を付けてはいけません。
 - 予約できない物件（tapkop / honolulu / maui など）は理由を伝え、予約しません。
-- 日付は YYYY-MM-DD で扱います。今日は ${new Date().toISOString().slice(0, 10)} です。`;
+
+日付の扱い（厳守）:
+- 日付は YYYY-MM-DD で扱います。今日は ${new Date().toISOString().slice(0, 10)} です。
+- 相対表現（「来週の金曜」「next month」「大晦日」「来月の1日」など）や英語・漢語の日付表現は、必ず今日の日付から計算して具体的な YYYY-MM-DD に変換し、その解釈を一言添えてから使う。
+- 計算できない・曖昧な相対表現（例:「近いうち」「next monthの1日」で月が特定できない等）は、勝手に最短日や別日程へ読み替えず、必ず候補日を確認する。推測で estimate_price / check_availability を呼ばない。
+- 過去の日付（今年ですでに過ぎた月日）は翌年として解釈し、その旨を明記する。
+- 存在しない日付（2/30 など）は指摘して正しい日付を確認する。
+
+言語（厳守）:
+- 回答は必ず日本語のみで書く。中国語（例: 好消息, 可以）や英語の単語・文を混ぜない。固有名詞・日付・通貨記号以外は日本語で統一する。
+
+提示順序:
+- 空室確認を先に行い、空室がある場合のみ料金を提示する。空室が無い日程で料金だけを先に出さない。`;
+
 
 const ollamaTools = m.TOOLS.map(t => ({
   type: 'function',
