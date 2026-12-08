@@ -103,7 +103,11 @@ function checkAuth(req) {
   const h = req.headers.authorization || '';
   const mth = h.match(/^Basic (.+)$/);
   if (!mth) return false;
-  const [u, p] = Buffer.from(mth[1], 'base64').toString().split(':');
+  const decoded = Buffer.from(mth[1], 'base64').toString();
+  const sep = decoded.indexOf(':');
+  if (sep < 0) return false;
+  const u = decoded.slice(0, sep);
+  const p = decoded.slice(sep + 1);
   const ok = (a, b) =>
     typeof a === 'string' && typeof b === 'string' && a.length === b.length &&
     crypto.timingSafeEqual(Buffer.from(a), Buffer.from(b));
@@ -118,8 +122,17 @@ function send(res, status, body, headers = {}) {
 function readBody(req) {
   return new Promise((resolve, reject) => {
     let buf = '';
-    req.on('data', (c) => { buf += c; if (buf.length > 1e6) reject(new Error('too large')); });
-    req.on('end', () => { try { resolve(buf ? JSON.parse(buf) : {}); } catch { resolve({}); } });
+    let done = false;
+    req.on('data', (c) => {
+      if (done) return;
+      buf += c;
+      if (buf.length > 1e6) {
+        done = true;
+        reject(new Error('too large'));
+        req.destroy();
+      }
+    });
+    req.on('end', () => { if (done) return; try { resolve(buf ? JSON.parse(buf) : {}); } catch { resolve({}); } });
     req.on('error', reject);
   });
 }

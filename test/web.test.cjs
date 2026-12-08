@@ -53,6 +53,19 @@ test('checkAuth accepts correct basic credentials', () => {
   assert.equal(w.checkAuth({ headers: {} }), false);
 });
 
+test('checkAuth handles passwords containing a colon', () => {
+  const prev = process.env.APP_PASS;
+  process.env.APP_PASS = 'a:b:c';
+  // checkAuth compares against module-load constants, so re-require a fresh copy.
+  delete require.cache[require.resolve('../web-server.js')];
+  const fresh = require('../web-server.js');
+  const good = 'Basic ' + Buffer.from('tester:a:b:c').toString('base64');
+  assert.equal(fresh.checkAuth({ headers: { authorization: good } }), true);
+  process.env.APP_PASS = prev;
+  delete require.cache[require.resolve('../web-server.js')];
+  require('../web-server.js');
+});
+
 test('SYSTEM prompt is built and mentions today', () => {
   assert.match(w.SYSTEM, /予約アシスタント/);
   assert.match(w.SYSTEM, /\d{4}-\d{2}-\d{2}/);
