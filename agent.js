@@ -84,7 +84,7 @@ async function turn(messages, userText) {
     messages.push(msg);
     const toolCalls = msg.tool_calls || [];
     if (!toolCalls.length) {
-      return guardConfirmation(msg.content || '', executed);
+      return guardOutput(msg.content || '', userText, executed);
     }
     for (const tc of toolCalls) {
       const name = tc.function?.name;
@@ -105,6 +105,71 @@ function guardConfirmation(text, executed) {
     return text + '\n\n※注意: この対話では予約・変更・キャンセルは確定していません。実行するには内容をご確認のうえ「実行して」とお知らせください。';
   }
   return text;
+}
+
+// ---- 出力後チェック（外国語混入・相対日付の解釈漏れ） ----
+// 日本語では使わない簡体字（簡体字固有）。これが1字でも出たら中国語混入とみなす。
+const ZH_CHARS = '这们说时对应该还过让从给么样现电见关开问间长门马鸟鱼车东乐书买卖钱铁银张头经种类级别团认识语词读听觉记忆习练试证实际处务员单码网络线优势欢迎谢请错题';
+const ZH_CHAR_RE = new RegExp('[' + ZH_CHARS + ']');
+// よく出る中国語の定型句を日本語へ置換（意味を保てる範囲だけ）。
+const ZH_PHRASES = [
+  ['好消息', 'お知らせ'], ['没问题', '問題ありません'], ['没关系', '問題ありません'],
+  ['可以', 'できます'], ['谢谢', 'ありがとうございます'], ['请问', 'お尋ねします'],
+  ['欢迎', 'ようこそ'], ['预订', '予約'], ['房间', '部屋'], ['价格', '料金'],
+  ['客人', 'お客様'], ['现在', '現在'], ['时间', '時間'], ['已经', 'すでに'],
+  ['这个', 'この'], ['那个', 'その'], ['我们', '私たち'], ['你们', '皆さま'],
+];
+// 英語の文が漏れたことを示す語（物件名 WHITE HOUSE 等の大文字や slug は対象外）。
+const EN_LEAK_RE = /\b(the|and|you|your|can|could|would|should|please|thanks|thank|note|total|price|prices|booking|available|availability|search|searches|night|nights|guest|guests|room|rooms|is|are)\b/;
+
+function detectChinese(text) {
+  const hits = [];
+  const m1 = text.match(new RegExp('[' + ZH_CHARS + ']', 'g'));
+  if (m1) hits.push(...m1);
+  return [...new Set(hits)];
+}
+function replaceChinesePhrases(text) {
+  let out = text;
+  for (const [zh, ja] of ZH_PHRASES) out = out.split(zh).join(ja);
+  return out;
+}
+function detectEnglish(text) {
+  const m1 = text.match(new RegExp(EN_LEAK_RE.source, 'g'));
+  return m1 ? [...new Set(m1)] : [];
+}
+
+// 相対・曖昧な日付表現。回答に絶対日付が無い/確認が無いのに断定していたら注意を促す。
+const RELATIVE_RE = /来週|今週|来月|今月|来年|今年|再来週|再来月|大晦日|元日|お正月|月末|月初|週末|明日|明後日|あさって|近いうち|そのうち|近日|いずれ|next\s*(month|week|year)|tomorrow/i;
+const ABS_DATE_RE = /\d{4}-\d{2}-\d{2}|\d{1,2}月\d{1,2}日|\d{1,2}\/\d{1,2}/;
+const ASK_RE = /[?？]|確認|教えて|どちら|どれ|いかが|候補|お知らせください|ご希望/;
+
+function needsDateConfirm(userText, out) {
+  if (!RELATIVE_RE.test(userText || '')) return false;
+  // 回答が絶対日付を含み、かつ確認・質問を含むなら問題なし。
+  if (ABS_DATE_RE.test(out) && ASK_RE.test(out)) return false;
+  // 回答に絶対日付が無い、または断定だけで確認が無い → 解釈の確認を促す。
+  if (!ABS_DATE_RE.test(out)) return true;
+  return !ASK_RE.test(out);
+}
+
+// 出力全体の後処理: 予約断定の打ち消し＋外国語混入＋相対日付の確認。
+function guardOutput(text, userText = '', executed = false) {
+  let out = guardConfirmation(text, executed);
+  const notes = [];
+
+  const replaced = replaceChinesePhrases(out);
+  if (replaced !== out) {
+    out = replaced;
+    notes.push('※中国語が混入していたため一部を日本語に置換しました。文意をご確認ください。');
+  }
+  if (ZH_CHAR_RE.test(out)) {
+    notes.push('※一部に中国語が混入していました。文意をご確認ください。');
+  }
+  if (detectEnglish(out).length) notes.push('※一部に英語が混入していました。文意をご確認ください。');
+  if (needsDateConfirm(userText, out)) notes.push('※相対的な日程の解釈が含まれます。表示の日付で合っているかご確認ください。');
+
+  if (notes.length) out += '\n\n' + notes.join('\n');
+  return out;
 }
 
 async function main() {
@@ -130,4 +195,4 @@ async function main() {
 
 if (require.main === module) main().catch((e) => { console.error(e); process.exit(1); });
 
-module.exports = { turn, runTool, guardConfirmation, SYSTEM, ollamaTools };
+module.exports = { turn, runTool, guardConfirmation, guardOutput, detectChinese, detectEnglish, needsDateConfirm, SYSTEM, ollamaTools };
