@@ -26,6 +26,7 @@ const APP_PASS = process.env.APP_PASS;
 const TEAI_API_KEY = process.env.TEAI_API_KEY;
 const TEAI_BASE_URL = process.env.TEAI_BASE_URL || 'https://api.teai.io/v1';
 const TEAI_MODEL = process.env.TEAI_MODEL || 'teai/auto';
+const LLM_TIMEOUT_MS = Number(process.env.LLM_TIMEOUT_MS) || 60000;
 
 if (!APP_USER || !APP_PASS) {
   console.error('APP_USER / APP_PASS が未設定です。Basic認証のため必須です。');
@@ -55,22 +56,35 @@ async function runTool(name, args) {
 }
 
 async function callLLM(messages) {
-  const r = await fetch(`${TEAI_BASE_URL}/chat/completions`, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${TEAI_API_KEY}`,
-    },
-    body: JSON.stringify({
-      model: TEAI_MODEL,
-      messages,
-      tools: openaiTools,
-      tool_choice: 'auto',
-      temperature: 0.2,
-    }),
-  });
-  if (!r.ok) throw new Error(`LLM ${r.status}: ${await r.text()}`);
-  return r.json();
+  const ctrl = new AbortController();
+  const t = setTimeout(() => ctrl.abort(), LLM_TIMEOUT_MS);
+  try {
+    const r = await fetch(`${TEAI_BASE_URL}/chat/completions`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${TEAI_API_KEY}`,
+      },
+      body: JSON.stringify({
+        model: TEAI_MODEL,
+        messages,
+        tools: openaiTools,
+        tool_choice: 'auto',
+        temperature: 0.2,
+      }),
+      signal: ctrl.signal,
+    });
+    if (!r.ok) {
+      const detail = await r.text().catch(() => '');
+      const e = new Error(`LLM ${r.status}`);
+      e.status = r.status;
+      e.detail = detail;
+      throw e;
+    }
+    return r.json();
+  } finally {
+    clearTimeout(t);
+  }
 }
 
 // 会話1ターン。messages は OpenAI 形式の履歴配列（破壊的に更新）。
@@ -114,8 +128,15 @@ function checkAuth(req) {
   return ok(u, APP_USER) && ok(p, APP_PASS);
 }
 
+const SECURITY_HEADERS = {
+  'X-Content-Type-Options': 'nosniff',
+  'X-Frame-Options': 'DENY',
+  'Referrer-Policy': 'no-referrer',
+  'Content-Security-Policy': "default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; connect-src 'self'",
+};
+
 function send(res, status, body, headers = {}) {
-  res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', ...headers });
+  res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', ...SECURITY_HEADERS, ...headers });
   res.end(typeof body === 'string' ? body : JSON.stringify(body));
 }
 
@@ -198,7 +219,7 @@ const server = http.createServer(async (req, res) => {
   }
 
   if (req.method === 'GET' && (url.pathname === '/' || url.pathname === '/index.html')) {
-    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', ...SECURITY_HEADERS });
     return res.end(INDEX_HTML);
   }
 
@@ -219,6 +240,10 @@ const server = http.createServer(async (req, res) => {
         .map((x) => ({ role: x.role, content: x.content }));
       return send(res, 200, { reply, history: clean });
     } catch (e) {
+      if (e.status) {
+        console.error(`LLM error ${e.status}: ${e.detail || ''}`);
+        return send(res, 502, { error: 'LLMの呼び出しに失敗しました。時間をおいて再度お試しください。' });
+      }
       return send(res, 500, { error: e.message });
     }
   }

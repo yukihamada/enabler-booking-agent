@@ -70,3 +70,17 @@ test('SYSTEM prompt is built and mentions today', () => {
   assert.match(w.SYSTEM, /予約アシスタント/);
   assert.match(w.SYSTEM, /\d{4}-\d{2}-\d{2}/);
 });
+
+test('callLLM surfaces upstream status without leaking body text', async () => {
+  const orig = global.fetch;
+  global.fetch = async () => ({ ok: false, status: 429, text: async () => 'SECRET-UPSTREAM-DETAIL' });
+  try {
+    const messages = [{ role: 'system', content: 'x' }];
+    await assert.rejects(
+      () => w.turn(messages, 'こんにちは'),
+      (e) => e.status === 429 && !String(e.message).includes('SECRET-UPSTREAM-DETAIL'),
+    );
+  } finally {
+    global.fetch = orig;
+  }
+});

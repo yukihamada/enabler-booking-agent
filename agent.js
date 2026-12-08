@@ -22,6 +22,7 @@ const { buildSystemPrompt, guardOutput } = require('./guard.js');
 
 const OLLAMA_HOST = process.env.OLLAMA_HOST || 'http://127.0.0.1:11434';
 const MODEL = process.env.OLLAMA_MODEL || 'qwen4:35b-a3b-q4_K_M';
+const LLM_TIMEOUT_MS = Number(process.env.LLM_TIMEOUT_MS) || 120000;
 
 const SYSTEM = buildSystemPrompt();
 
@@ -32,13 +33,20 @@ const ollamaTools = m.TOOLS.map(t => ({
 }));
 
 async function callOllama(messages) {
-  const r = await fetch(`${OLLAMA_HOST}/api/chat`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ model: MODEL, messages, tools: ollamaTools, stream: false, options: { temperature: 0.2 } }),
-  });
-  if (!r.ok) throw new Error(`Ollama ${r.status}: ${await r.text()}`);
-  return r.json();
+  const ctrl = new AbortController();
+  const t = setTimeout(() => ctrl.abort(), LLM_TIMEOUT_MS);
+  try {
+    const r = await fetch(`${OLLAMA_HOST}/api/chat`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ model: MODEL, messages, tools: ollamaTools, stream: false, options: { temperature: 0.2 } }),
+      signal: ctrl.signal,
+    });
+    if (!r.ok) throw new Error(`Ollama ${r.status}: ${await r.text()}`);
+    return r.json();
+  } finally {
+    clearTimeout(t);
+  }
 }
 
 async function runTool(name, args) {
