@@ -28,6 +28,55 @@ const TEAI_BASE_URL = process.env.TEAI_BASE_URL || 'https://api.teai.io/v1';
 const TEAI_MODEL = process.env.TEAI_MODEL || 'teai/auto';
 const LLM_TIMEOUT_MS = Number(process.env.LLM_TIMEOUT_MS) || 60000;
 
+// ── 日次予算（円）────────────────────────────────────────────────────────────
+// 1円 = 6クレジット（teai基準）。1リクエストの消費円 =
+//   (prompt_tokens*credits_in_1k + completion_tokens*credits_out_1k) / 6000
+// 既定は1日1,000円。使い切ったらその日は LLM を呼ばずに案内を返す。
+const DAILY_BUDGET_JPY = Number(process.env.DAILY_BUDGET_JPY) || 1000;
+const CREDITS_PER_YEN = 6;
+const PRICING_URL = `${TEAI_BASE_URL.replace(/\/v1$/, '')}/v1/models/pricing`;
+// モデル単価（credits/1K tokens）。取得失敗時のフォールバック。
+let pricingCache = { at: 0, map: {} };
+async function loadPricing() {
+  if (Date.now() - pricingCache.at < 6 * 3600 * 1000 && Object.keys(pricingCache.map).length) return pricingCache.map;
+  try {
+    const r = await fetch(PRICING_URL, { signal: AbortSignal.timeout(8000) });
+    if (r.ok) {
+      const data = await r.json();
+      const map = {};
+      for (const p of data.data || []) {
+        map[p.id] = { in: Number(p.credits_in_1k) || 0, out: Number(p.credits_out_1k) || 0 };
+      }
+      if (Object.keys(map).length) { pricingCache = { at: Date.now(), map }; return map; }
+    }
+  } catch { /* フォールバックへ */ }
+  return pricingCache.map;
+}
+function dayKey(d = new Date()) {
+  // 日本時間の日付キー（UTC+9）
+  const jst = new Date(d.getTime() + 9 * 3600 * 1000);
+  return jst.toISOString().slice(0, 10);
+}
+const spend = { day: dayKey(), jpy: 0 };
+function spentToday() {
+  if (spend.day !== dayKey()) { spend.day = dayKey(); spend.jpy = 0; }
+  return spend.jpy;
+}
+function addSpend(jpy) {
+  if (spend.day !== dayKey()) { spend.day = dayKey(); spend.jpy = 0; }
+  spend.jpy += jpy;
+}
+// 1呼び出しの消費円を計算して加算。単価不明時は保守的に高め(gpt-4o相当)で見積もる。
+async function recordUsage(model, usage) {
+  if (!usage) return 0;
+  const map = await loadPricing();
+  const price = map[model] || map[TEAI_MODEL] || { in: 2.25, out: 9.0 };
+  const credits = (Number(usage.prompt_tokens) || 0) * price.in + (Number(usage.completion_tokens) || 0) * price.out;
+  const jpy = credits / CREDITS_PER_YEN / 1000;
+  addSpend(jpy);
+  return jpy;
+}
+
 if (!APP_USER || !APP_PASS) {
   console.error('APP_USER / APP_PASS が未設定です。Basic認証のため必須です。');
   process.exit(1);
@@ -81,7 +130,10 @@ async function callLLM(messages) {
       e.detail = detail;
       throw e;
     }
-    return r.json();
+    const data = await r.json();
+    // 使用量を日次予算に反映（usage が無い場合はスキップ）
+    await recordUsage(data.model || TEAI_MODEL, data.usage);
+    return data;
   } finally {
     clearTimeout(t);
   }
@@ -179,7 +231,7 @@ button:disabled{opacity:.5;cursor:default}
 .chip:hover{border-color:var(--accent);color:var(--fg)}
 #sugg{padding:0 18px 8px;display:flex;flex-wrap:wrap}
 </style></head><body>
-<header><h1>enabler.fun 予約アシスタント</h1><span class="sub">関係者専用 · ローカルに個人情報を残しません</span></header>
+<header><h1>enabler.fun 予約アシスタント</h1><span class="sub">関係者専用 · ローカルに個人情報を残しません</span><span id="budget" class="sub" style="margin-left:auto"></span></header>
 <div id="log"><div class="msg sys">熱海・弟子屈の空室確認、見積、予約ができます。例:「熱海を2/1から2泊、2名でいくら？」</div></div>
 <div id="sugg">
 <span class="chip">空いてる物件を探して</span>
@@ -189,7 +241,10 @@ button:disabled{opacity:.5;cursor:default}
 <form id="f"><textarea id="q" placeholder="メッセージを入力（Enterで送信 / Shift+Enterで改行）"></textarea><button id="b">送信</button></form>
 <script>
 const log=document.getElementById('log'),q=document.getElementById('q'),b=document.getElementById('b'),f=document.getElementById('f');
+const budgetEl=document.getElementById('budget');
 let history=[];
+function showBudget(bd){if(!bd)return;budgetEl.textContent='本日 '+Math.round(bd.spent_jpy)+' / '+bd.limit_jpy+'円';}
+fetch('/api/budget').then(r=>r.json()).then(showBudget).catch(()=>{});
 function add(cls,text){const d=document.createElement('div');d.className='msg '+cls;d.textContent=text;log.appendChild(d);log.scrollTop=log.scrollHeight;return d;}
 document.querySelectorAll('.chip').forEach(c=>c.onclick=()=>{q.value=c.textContent;q.focus();});
 async function send(){
@@ -200,7 +255,8 @@ async function send(){
     const r=await fetch('/api/chat',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({message:text,history})});
     const data=await r.json();
     wait.remove();
-    if(data.error){add('bot','エラー: '+data.error);}
+    if(data.budget)showBudget(data.budget);
+    if(data.error){add('bot',data.error);}
     else{add('bot',data.reply);history=data.history||history;}
   }catch(e){wait.remove();add('bot','通信エラー: '+e.message);}
   finally{b.disabled=false;q.focus();}
@@ -218,6 +274,10 @@ const server = http.createServer(async (req, res) => {
     return send(res, 401, { error: 'unauthorized' }, { 'WWW-Authenticate': 'Basic realm="enabler-booking"' });
   }
 
+  if (url.pathname === '/api/budget') {
+    return send(res, 200, { limit_jpy: DAILY_BUDGET_JPY, spent_jpy: Math.round(spentToday() * 100) / 100, day: dayKey() });
+  }
+
   if (req.method === 'GET' && (url.pathname === '/' || url.pathname === '/index.html')) {
     res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', ...SECURITY_HEADERS });
     return res.end(INDEX_HTML);
@@ -228,6 +288,14 @@ const server = http.createServer(async (req, res) => {
       const body = await readBody(req);
       const userText = (body.message || '').toString().slice(0, 2000);
       if (!userText.trim()) return send(res, 400, { error: 'message is required' });
+      // 日次予算チェック。使い切ったら LLM を呼ばずに案内を返す。
+      const used = spentToday();
+      if (used >= DAILY_BUDGET_JPY) {
+        return send(res, 429, {
+          error: `本日のAI利用予算（1日${DAILY_BUDGET_JPY}円）に達しました。明日またご利用ください。`,
+          budget: { limit_jpy: DAILY_BUDGET_JPY, spent_jpy: Math.round(used) },
+        });
+      }
       // クライアントから履歴を受け取るが、system は必ずサーバー側で先頭に固定する。
       const prior = Array.isArray(body.history)
         ? body.history.filter((x) => x && x.role && x.role !== 'system' && x.role !== 'tool' && typeof x.content === 'string').slice(-20)
@@ -238,7 +306,7 @@ const server = http.createServer(async (req, res) => {
       const clean = messages
         .filter((x) => (x.role === 'user' || x.role === 'assistant') && typeof x.content === 'string' && x.content)
         .map((x) => ({ role: x.role, content: x.content }));
-      return send(res, 200, { reply, history: clean });
+      return send(res, 200, { reply, history: clean, budget: { limit_jpy: DAILY_BUDGET_JPY, spent_jpy: Math.round(spentToday() * 100) / 100 } });
     } catch (e) {
       if (e.status) {
         console.error(`LLM error ${e.status}: ${e.detail || ''}`);
@@ -257,4 +325,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { turn, runTool, server, checkAuth, SYSTEM };
+module.exports = { turn, runTool, server, checkAuth, SYSTEM, spentToday, DAILY_BUDGET_JPY };
