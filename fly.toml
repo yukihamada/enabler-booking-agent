@@ -8,6 +8,13 @@ primary_region = "nrt"
   PORT = "8080"
   TEAI_MODEL = "teai/auto"
   DAILY_BUDGET_JPY = "1000"
+  DATA_DIR = "/data"
+
+# 予算カウンタを再起動・再デプロイ・マシン間で保持するための永続ボリューム。
+# 単一マシン運用（auto_stop で停止してもデータは残る）で日次上限を確実に守る。
+[mounts]
+  source = "budget_data"
+  destination = "/data"
 
 [http_service]
   internal_port = 8080
@@ -15,6 +22,8 @@ primary_region = "nrt"
   auto_stop_machines = "stop"
   auto_start_machines = true
   min_machines_running = 0
+  # 予算カウンタを1台に集約し、複数台で上限が倍になるのを防ぐ。
+  max_machines_running = 1
 
   [[http_service.checks]]
     grace_period = "10s"

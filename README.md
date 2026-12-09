@@ -240,7 +240,7 @@ fly deploy --config fly.admin.toml
 npm test
 ```
 
-`node --test` による単体テスト（58 件）。外部 API はモック化しているので、ネットワーク不要で実行できます。
+`node --test` による単体テスト（64 件）。外部 API はモック化しているので、ネットワーク不要で実行できます。
 
 ---
 

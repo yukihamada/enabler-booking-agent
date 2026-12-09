@@ -3,7 +3,10 @@
  * enabler.fun 予約アシスタント — Webアプリ（クラウドLLM版）
  *
  * ローカルOllamaの代わりに teai（OpenAI互換API）をサーバー側から呼ぶ。
- * ツールは mcp-server.js のハンドラをそのまま再利用する（個人情報はサーバー〜enabler.fun間のみ）。
+ * ツールは mcp-server.js のハンドラをそのまま再利用する。
+ *
+ * 個人情報の扱い: 会話内容（氏名・メール等を含み得る）は、応答生成のため
+ * クラウドLLM（api.teai.io）へ送信される。ブラウザには保存しない（履歴はメモリのみ）。
  *
  * 認証: Basic認証（関係者限定）。ユーザー名/パスワードは環境変数で渡す。
  *   APP_USER / APP_PASS（未設定なら起動しない）
@@ -17,6 +20,8 @@ require('./env.js'); // .env を読み込む（実環境変数が優先）
 
 const http = require('node:http');
 const crypto = require('node:crypto');
+const fs = require('node:fs');
+const path = require('node:path');
 const m = require('./mcp-server.js');
 const { buildSystemPrompt, guardOutput } = require('./guard.js');
 
@@ -35,6 +40,8 @@ const LLM_TIMEOUT_MS = Number(process.env.LLM_TIMEOUT_MS) || 60000;
 const DAILY_BUDGET_JPY = Number(process.env.DAILY_BUDGET_JPY) || 1000;
 const CREDITS_PER_YEN = 6;
 const PRICING_URL = `${TEAI_BASE_URL.replace(/\/v1$/, '')}/v1/models/pricing`;
+// 予算カウンタの永続化先。Fly では /data（volume）に置くと再起動・再デプロイをまたいで保持される。
+const BUDGET_FILE = process.env.BUDGET_FILE || path.join(process.env.DATA_DIR || '/data', 'budget.json');
 // モデル単価（credits/1K tokens）。取得失敗時のフォールバック。
 let pricingCache = { at: 0, map: {} };
 async function loadPricing() {
@@ -57,14 +64,46 @@ function dayKey(d = new Date()) {
   const jst = new Date(d.getTime() + 9 * 3600 * 1000);
   return jst.toISOString().slice(0, 10);
 }
-const spend = { day: dayKey(), jpy: 0 };
+// 日次消費の永続状態。{ day, jpy } をファイルに保存し、再起動・別マシンでも引き継ぐ。
+let spend = { day: dayKey(), jpy: 0 };
+function loadSpend() {
+  try {
+    const raw = fs.readFileSync(BUDGET_FILE, 'utf8');
+    const obj = JSON.parse(raw);
+    if (obj && typeof obj.jpy === 'number' && typeof obj.day === 'string') {
+      spend = { day: obj.day, jpy: obj.jpy };
+    }
+  } catch { /* ファイル無し・破損時は既定値のまま */ }
+  if (spend.day !== dayKey()) { spend = { day: dayKey(), jpy: 0 }; }
+}
+function persistSpend() {
+  try {
+    fs.mkdirSync(path.dirname(BUDGET_FILE), { recursive: true });
+    // 原子的書き込み（一時ファイル→rename）で破損を防ぐ
+    const tmp = `${BUDGET_FILE}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify(spend));
+    fs.renameSync(tmp, BUDGET_FILE);
+  } catch (e) {
+    console.error(`予算ファイルの保存に失敗: ${e.message}`);
+  }
+}
 function spentToday() {
-  if (spend.day !== dayKey()) { spend.day = dayKey(); spend.jpy = 0; }
+  if (spend.day !== dayKey()) { spend = { day: dayKey(), jpy: 0 }; persistSpend(); }
   return spend.jpy;
 }
 function addSpend(jpy) {
-  if (spend.day !== dayKey()) { spend.day = dayKey(); spend.jpy = 0; }
+  if (spend.day !== dayKey()) { spend = { day: dayKey(), jpy: 0 }; }
   spend.jpy += jpy;
+  persistSpend();
+}
+loadSpend();
+
+function budgetSnapshot() {
+  const spent = Math.round(spentToday() * 100) / 100;
+  const remaining = Math.max(0, Math.round((DAILY_BUDGET_JPY - spent) * 100) / 100);
+  // 残り20%を切ったら警告、0で枯渇
+  const warn = remaining > 0 && remaining <= DAILY_BUDGET_JPY * 0.2;
+  return { limit_jpy: DAILY_BUDGET_JPY, spent_jpy: spent, remaining_jpy: remaining, warn, exhausted: remaining <= 0, day: dayKey() };
 }
 // 1呼び出しの消費円を計算して加算。単価不明時は保守的に高め(gpt-4o相当)で見積もる。
 async function recordUsage(model, usage) {
@@ -104,6 +143,57 @@ async function runTool(name, args) {
   }
 }
 
+// ── 不可逆操作の同意フロー（サーバー側で強制）────────────────────────────────
+// create/modify/cancel は confirm:true が必須。加えて「同じ操作のプレビューを
+// 直近に返していること」をサーバーが確認する。プロンプトインジェクションで
+// プレビューを飛ばして confirm:true を渡しても実行させない。
+const MUTATING = new Set(['create_booking', 'modify_booking', 'cancel_booking']);
+const PREVIEW_TTL_MS = 15 * 60 * 1000;
+const previewed = new Map(); // signature -> { at }
+function opSignature(name, args) {
+  const a = { ...(args || {}) };
+  delete a.confirm;
+  return name + ':' + JSON.stringify(a, Object.keys(a).sort());
+}
+function rememberPreview(name, args) {
+  previewed.set(opSignature(name, args), { at: Date.now() });
+  // 古い記録を掃除
+  const now = Date.now();
+  for (const [k, v] of previewed) if (now - v.at > PREVIEW_TTL_MS) previewed.delete(k);
+}
+function hasRecentPreview(name, args) {
+  const rec = previewed.get(opSignature(name, args));
+  return !!(rec && Date.now() - rec.at <= PREVIEW_TTL_MS);
+}
+function consumePreview(name, args) {
+  previewed.delete(opSignature(name, args));
+}
+// 実行ガード付きのツール呼び出し。不可逆操作はプレビュー未取得なら拒否する。
+async function runToolGuarded(name, args) {
+  if (MUTATING.has(name) && args && args.confirm === true) {
+    if (!hasRecentPreview(name, args)) {
+      return {
+        error: 'confirm_before_preview',
+        message: '実行前に内容（料金・差額・返金見込み）の確認が必要です。まず confirm を付けずに呼び出し、利用者に提示して同意を得てください。',
+      };
+    }
+    consumePreview(name, args);
+  }
+  const out = await runTool(name, args);
+  if (MUTATING.has(name) && out && out.needs_confirm === true) {
+    rememberPreview(name, args);
+  }
+  return out;
+}
+
+// 同時リクエストを直列化する簡易ミューテックス。予算の check-then-act を安全にする。
+let chain = Promise.resolve();
+function withLock(fn) {
+  const run = chain.then(fn, fn);
+  chain = run.then(() => {}, () => {});
+  return run;
+}
+
 async function callLLM(messages) {
   const ctrl = new AbortController();
   const t = setTimeout(() => ctrl.abort(), LLM_TIMEOUT_MS);
@@ -140,27 +230,31 @@ async function callLLM(messages) {
 }
 
 // 会話1ターン。messages は OpenAI 形式の履歴配列（破壊的に更新）。
+// 戻り値は { reply, checkoutUrl }。checkoutUrl は予約作成成功時に決済URLを返す。
 async function turn(messages, userText) {
   messages.push({ role: 'user', content: userText });
   let executed = false;
+  let checkoutUrl = null;
   for (let step = 0; step < 8; step++) {
     const res = await callLLM(messages);
     const msg = res.choices?.[0]?.message || {};
     messages.push(msg);
     const toolCalls = msg.tool_calls || [];
     if (!toolCalls.length) {
-      return guardOutput(msg.content || '', userText, executed);
+      return { reply: guardOutput(msg.content || '', userText, executed), checkoutUrl };
     }
     for (const tc of toolCalls) {
       const name = tc.function?.name;
       let args = tc.function?.arguments;
       if (typeof args === 'string') { try { args = JSON.parse(args); } catch { args = {}; } }
-      const out = await runTool(name, args);
+      const out = await runToolGuarded(name, args);
       if (args && args.confirm === true && out && out.ok === true) executed = true;
+      // 予約作成成功時の決済URLを拾う（UIでタップ可能なボタンにする）
+      if (out && out.ok === true && typeof out.checkout_url === 'string') checkoutUrl = out.checkout_url;
       messages.push({ role: 'tool', tool_call_id: tc.id, content: JSON.stringify(out) });
     }
   }
-  return '（処理が長くなりました。条件を分けてお試しください。）';
+  return { reply: '（処理が長くなりました。条件を分けてお試しください。）', checkoutUrl };
 }
 
 // ── HTTP ──────────────────────────────────────────────────────────────────────
@@ -216,7 +310,7 @@ const INDEX_HTML = `<!doctype html><html lang="ja"><head><meta charset="utf-8">
 <style>
 :root{--bg:#0b0d10;--card:#15181d;--line:#262b33;--fg:#e8eaed;--muted:#9aa0a6;--accent:#4f8cff;--user:#1f2937}
 *{box-sizing:border-box}body{margin:0;font-family:-apple-system,BlinkMacSystemFont,"Hiragino Sans","Noto Sans JP",sans-serif;background:var(--bg);color:var(--fg);height:100vh;display:flex;flex-direction:column}
-header{padding:14px 18px;border-bottom:1px solid var(--line);display:flex;align-items:center;gap:10px}
+header{padding:14px 18px;border-bottom:1px solid var(--line);display:flex;align-items:center;gap:10px;flex-wrap:wrap}
 header h1{font-size:15px;margin:0;font-weight:600}header .sub{font-size:12px;color:var(--muted)}
 #log{flex:1;overflow-y:auto;padding:18px;display:flex;flex-direction:column;gap:12px}
 .msg{max-width:760px;line-height:1.7;white-space:pre-wrap;word-break:break-word;padding:12px 15px;border-radius:12px;font-size:14px}
@@ -227,25 +321,41 @@ form{display:flex;gap:10px;padding:14px 18px;border-top:1px solid var(--line)}
 textarea{flex:1;resize:none;height:48px;background:var(--card);border:1px solid var(--line);color:var(--fg);border-radius:10px;padding:12px;font-size:14px;font-family:inherit}
 button{background:var(--accent);color:#fff;border:0;border-radius:10px;padding:0 20px;font-size:14px;font-weight:600;cursor:pointer}
 button:disabled{opacity:.5;cursor:default}
-.chip{display:inline-block;font-size:11px;color:var(--muted);border:1px solid var(--line);border-radius:20px;padding:3px 10px;margin:2px 4px 0 0;cursor:pointer}
+button:focus-visible,textarea:focus-visible,.chip:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.chip{display:inline-block;font-size:12px;color:var(--muted);background:transparent;border:1px solid var(--line);border-radius:20px;padding:4px 12px;margin:2px 6px 0 0;cursor:pointer;font-family:inherit}
 .chip:hover{border-color:var(--accent);color:var(--fg)}
 #sugg{padding:0 18px 8px;display:flex;flex-wrap:wrap}
+.pay{display:inline-block;margin-top:10px;background:var(--accent);color:#fff;text-decoration:none;padding:10px 18px;border-radius:10px;font-weight:600}
+.pay:focus-visible{outline:2px solid #fff;outline-offset:2px}
 </style></head><body>
-<header><h1>enabler.fun 予約アシスタント</h1><span class="sub">関係者専用 · ローカルに個人情報を残しません</span><span id="budget" class="sub" style="margin-left:auto"></span></header>
-<div id="log"><div class="msg sys">熱海・弟子屈の空室確認、見積、予約ができます。例:「熱海を2/1から2泊、2名でいくら？」</div></div>
+<header><h1>enabler.fun 予約アシスタント</h1><span class="sub">熱海・弟子屈の宿泊予約</span><span id="status" class="sub" style="margin-left:auto" aria-live="polite"></span></header>
+<div id="log" role="log" aria-live="polite" aria-label="会話"><div class="msg sys">熱海・弟子屈の空室確認、見積、予約ができます。例:「熱海を2/1から2泊、2名でいくら？」</div></div>
 <div id="sugg">
-<span class="chip">空いてる物件を探して</span>
-<span class="chip">熱海のキャンセル料は？</span>
-<span class="chip">来週金曜から2泊で熱海いくら？</span>
+<button type="button" class="chip">空いてる物件を探して</button>
+<button type="button" class="chip">熱海のキャンセル料は？</button>
+<button type="button" class="chip">来週金曜から2泊で熱海いくら？</button>
 </div>
-<form id="f"><textarea id="q" placeholder="メッセージを入力（Enterで送信 / Shift+Enterで改行）"></textarea><button id="b">送信</button></form>
+<form id="f"><textarea id="q" aria-label="メッセージ" placeholder="メッセージを入力（Enterで送信 / Shift+Enterで改行）"></textarea><button id="b" type="submit">送信</button></form>
 <script>
 const log=document.getElementById('log'),q=document.getElementById('q'),b=document.getElementById('b'),f=document.getElementById('f');
-const budgetEl=document.getElementById('budget');
-let history=[];
-function showBudget(bd){if(!bd)return;budgetEl.textContent='本日 '+Math.round(bd.spent_jpy)+' / '+bd.limit_jpy+'円';}
-fetch('/api/budget').then(r=>r.json()).then(showBudget).catch(()=>{});
+const statusEl=document.getElementById('status');
+let history=[], exhausted=false;
+function showStatus(bd){
+  if(!bd)return;
+  if(bd.exhausted){
+    exhausted=true;b.disabled=true;
+    statusEl.style.color='#ff6b6b';
+    statusEl.textContent='ただいま混み合っています';
+  }else if(bd.warn){
+    statusEl.style.color='#f6c445';
+    statusEl.textContent='まもなく受付を一時停止します';
+  }else{
+    statusEl.textContent='';
+  }
+}
+fetch('/api/budget').then(r=>r.json()).then(showStatus).catch(()=>{});
 function add(cls,text){const d=document.createElement('div');d.className='msg '+cls;d.textContent=text;log.appendChild(d);log.scrollTop=log.scrollHeight;return d;}
+function addPay(url){const d=document.createElement('div');d.className='msg bot';const a=document.createElement('a');a.className='pay';a.href=url;a.target='_blank';a.rel='noopener noreferrer';a.textContent='お支払いへ進む';d.appendChild(a);log.appendChild(d);log.scrollTop=log.scrollHeight;}
 document.querySelectorAll('.chip').forEach(c=>c.onclick=()=>{q.value=c.textContent;q.focus();});
 async function send(){
   const text=q.value.trim();if(!text||b.disabled)return;
@@ -255,11 +365,11 @@ async function send(){
     const r=await fetch('/api/chat',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({message:text,history})});
     const data=await r.json();
     wait.remove();
-    if(data.budget)showBudget(data.budget);
+    if(data.budget)showStatus(data.budget);
     if(data.error){add('bot',data.error);}
-    else{add('bot',data.reply);history=data.history||history;}
-  }catch(e){wait.remove();add('bot','通信エラー: '+e.message);}
-  finally{b.disabled=false;q.focus();}
+    else{add('bot',data.reply);history=data.history||history;if(data.checkout_url)addPay(data.checkout_url);}
+  }catch(e){wait.remove();add('bot','通信エラーが発生しました。電波の良い場所で、もう一度お試しください。');}
+  finally{if(!exhausted)b.disabled=false;q.focus();}
 }
 f.onsubmit=(e)=>{e.preventDefault();send();};
 q.addEventListener('keydown',(e)=>{if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();send();}});
@@ -275,7 +385,7 @@ const server = http.createServer(async (req, res) => {
   }
 
   if (url.pathname === '/api/budget') {
-    return send(res, 200, { limit_jpy: DAILY_BUDGET_JPY, spent_jpy: Math.round(spentToday() * 100) / 100, day: dayKey() });
+    return send(res, 200, budgetSnapshot());
   }
 
   if (req.method === 'GET' && (url.pathname === '/' || url.pathname === '/index.html')) {
@@ -287,32 +397,41 @@ const server = http.createServer(async (req, res) => {
     try {
       const body = await readBody(req);
       const userText = (body.message || '').toString().slice(0, 2000);
-      if (!userText.trim()) return send(res, 400, { error: 'message is required' });
-      // 日次予算チェック。使い切ったら LLM を呼ばずに案内を返す。
-      const used = spentToday();
-      if (used >= DAILY_BUDGET_JPY) {
-        return send(res, 429, {
-          error: `本日のAI利用予算（1日${DAILY_BUDGET_JPY}円）に達しました。明日またご利用ください。`,
-          budget: { limit_jpy: DAILY_BUDGET_JPY, spent_jpy: Math.round(used) },
-        });
-      }
+      if (!userText.trim()) return send(res, 400, { error: 'メッセージを入力してください。' });
       // クライアントから履歴を受け取るが、system は必ずサーバー側で先頭に固定する。
       const prior = Array.isArray(body.history)
         ? body.history.filter((x) => x && x.role && x.role !== 'system' && x.role !== 'tool' && typeof x.content === 'string').slice(-20)
         : [];
-      const messages = [{ role: 'system', content: SYSTEM }, ...prior];
-      const reply = await turn(messages, userText);
-      // 返す履歴は user/assistant のテキストのみ（tool 呼び出し等は次ターンで再構築）
-      const clean = messages
-        .filter((x) => (x.role === 'user' || x.role === 'assistant') && typeof x.content === 'string' && x.content)
-        .map((x) => ({ role: x.role, content: x.content }));
-      return send(res, 200, { reply, history: clean, budget: { limit_jpy: DAILY_BUDGET_JPY, spent_jpy: Math.round(spentToday() * 100) / 100 } });
+      // 予算チェックと消費を直列化し、同時リクエストでの上限超過を防ぐ。
+      const result = await withLock(async () => {
+        const snap = budgetSnapshot();
+        if (snap.exhausted) {
+          const err = new Error('exhausted');
+          err.exhausted = true;
+          err.budget = snap;
+          throw err;
+        }
+        const messages = [{ role: 'system', content: SYSTEM }, ...prior];
+        const { reply, checkoutUrl } = await turn(messages, userText);
+        const clean = messages
+          .filter((x) => (x.role === 'user' || x.role === 'assistant') && typeof x.content === 'string' && x.content)
+          .map((x) => ({ role: x.role, content: x.content }));
+        return { reply, history: clean, checkout_url: checkoutUrl, budget: budgetSnapshot() };
+      });
+      return send(res, 200, result);
     } catch (e) {
+      if (e.exhausted) {
+        return send(res, 429, {
+          error: 'ただいま混み合っています。時間をおいて、またお試しください。',
+          budget: e.budget,
+        });
+      }
       if (e.status) {
         console.error(`LLM error ${e.status}: ${e.detail || ''}`);
-        return send(res, 502, { error: 'LLMの呼び出しに失敗しました。時間をおいて再度お試しください。' });
+        return send(res, 502, { error: 'うまく応答できませんでした。時間をおいて、もう一度お試しください。' });
       }
-      return send(res, 500, { error: e.message });
+      console.error(`chat error: ${e.message}`);
+      return send(res, 500, { error: 'エラーが発生しました。時間をおいて、もう一度お試しください。' });
     }
   }
 
@@ -325,4 +444,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { turn, runTool, server, checkAuth, SYSTEM, spentToday, DAILY_BUDGET_JPY };
+module.exports = { turn, runTool, runToolGuarded, server, checkAuth, SYSTEM, spentToday, DAILY_BUDGET_JPY, budgetSnapshot };

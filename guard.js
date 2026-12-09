@@ -5,7 +5,8 @@
  */
 
 function buildSystemPrompt(now = new Date()) {
-  const today = now.toISOString().slice(0, 10);
+  // 日本時間（UTC+9）基準の今日。UTCのtoISOStringだと早朝に前日になり相対日付がズレる。
+  const today = new Date(now.getTime() + 9 * 3600 * 1000).toISOString().slice(0, 10);
   return `あなたは enabler.fun の宿泊予約アシスタントです。日本語で簡潔に答えます。
 予約できる物件は list_properties で確認できます（atami / lodge / nesting）。
 空室は check_availability、料金は estimate_price で確認します。
@@ -102,7 +103,7 @@ function guardOutput(text, userText = '', executed = false) {
 
 // 管理者向け SYSTEM プロンプト。読み取り中心＋限定的な書き込みを、確認を取って実行する。
 function buildAdminSystemPrompt(now = new Date()) {
-  const today = now.toISOString().slice(0, 10);
+  const today = new Date(now.getTime() + 9 * 3600 * 1000).toISOString().slice(0, 10);
   return `あなたは enabler.fun / SOLUNA の宿泊事業の管理アシスタントです。経営者（管理者）を補佐します。日本語で簡潔に答えます。今日は ${today} です。
 
 扱えるデータ（ツール）:
